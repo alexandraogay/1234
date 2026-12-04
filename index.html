@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>영화 추천 비교 · TF-IDF · Word2Vec · BERT</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f2f4f7; --surface:#ffffff; --ink:#14213d; --muted:#5b667a; --line:#d9dee7;
+  --m1:#b45309; --m2:#0f766e; --m3:#6d28d9; --focus:#2563eb;
+  --sans:"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
+  --serif:"Gowun Batang","Batang",serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{ --bg:#10151f; --surface:#182030; --ink:#e8ecf4; --muted:#9aa5ba; --line:#2a3550;
+         --m1:#f59e3b; --m2:#3fc9b8; --m3:#a98bff; --focus:#7aa7ff; }
+}
+*{box-sizing:border-box}
+html{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.6 var(--sans);
+  padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+main{max-width:1080px;margin:0 auto;padding:40px 20px 64px}
+h1{font:700 clamp(28px,5vw,42px)/1.2 var(--serif);margin:0 0 8px}
+.lead{color:var(--muted);margin:0 0 28px;max-width:60ch}
+form{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+input{flex:1 1 280px;min-width:0;font:inherit;padding:12px 14px;border:1px solid var(--line);
+  border-radius:8px;background:var(--surface);color:var(--ink)}
+button{font:500 16px var(--sans);padding:12px 22px;border:0;border-radius:8px;background:var(--ink);
+  color:var(--bg);cursor:pointer}
+input:focus-visible,button:focus-visible,.rec button:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.banner{background:#fff3cd;color:#5c4400;border-radius:8px;padding:10px 14px;margin:0 0 16px;font-size:14px}
+.msg{color:var(--muted);margin:16px 0}
+.picked{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:24px 0}
+.picked h2{font:700 24px var(--serif);margin:0 0 4px}
+.meta{color:var(--muted);font-size:14px;margin:0 0 10px}
+.picked p{margin:0;max-width:75ch}
+.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+@media (max-width:860px){.cols{grid-template-columns:1fr}}
+.col{background:var(--surface);border:1px solid var(--line);border-top:5px solid var(--c);border-radius:12px;padding:18px}
+.m1{--c:var(--m1)}.m2{--c:var(--m2)}.m3{--c:var(--m3)}
+.col h3{margin:0;font-size:19px;color:var(--c)}
+.col .note{margin:0 0 14px;color:var(--muted);font-size:14px}
+ol{list-style:none;margin:0;padding:0}
+.rec{padding:12px 0;border-top:1px solid var(--line)}
+.rec:first-child{border-top:0}
+.rec button{all:unset;cursor:pointer;font-weight:500;line-height:1.4;border-bottom:1px dotted var(--muted)}
+.rec button:hover{color:var(--c)}
+.rec .g{font-size:13px;color:var(--muted);margin:2px 0 6px}
+.bar{display:flex;align-items:center;gap:10px;font-size:13px;font-variant-numeric:tabular-nums}
+.bar i{display:block;height:8px;border-radius:4px;background:var(--c)}
+.bar span{flex:0 0 auto}
+.track{flex:1;background:var(--bg);border-radius:4px;height:8px}
+.also{font-size:12px;color:var(--muted);margin-top:4px}
+footer{margin-top:40px;color:var(--muted);font-size:13px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <h1>영화 추천 비교</h1>
+  <p class="lead">좋아하는 영화 제목을 입력하면 TF-IDF, Word2Vec, BERT 모델이 각각 추천하는 5편을 나란히 보여줍니다.</p>
+
+  <div id="banner" class="banner" hidden>샘플 데이터입니다. data/recommendations.json을 실제 분석 결과로 교체하세요.</div>
+
+  <form id="form" autocomplete="off">
+    <input id="q" list="titles" placeholder="영화 제목을 입력하세요" aria-label="영화 제목">
+    <button type="submit">추천 보기</button>
+  </form>
+  <datalist id="titles"></datalist>
+
+  <p id="msg" class="msg" role="status"></p>
+  <section id="picked" class="picked" hidden></section>
+  <section id="cols" class="cols"></section>
+
+  <footer>추천 결과는 모델이 계산한 코사인 유사도(0~1)입니다. 값이 클수록 비슷한 영화입니다.</footer>
+</main>
+
+<script>
+const MODELS = [
+  {key:"tfidf",    name:"TF-IDF",        note:"단어의 중요도",       cls:"m1"},
+  {key:"word2vec", name:"Word2Vec",      note:"단어의 의미 유사성",  cls:"m2"},
+  {key:"sbert",    name:"Sentence-BERT", note:"문장 전체의 맥락",    cls:"m3"}
+];
+const $ = id => document.getElementById(id);
+let DATA = [];
+
+function esc(s){ return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+async function init(){
+  try{
+    const res = await fetch("data/recommendations.json");
+    if(!res.ok) throw new Error(res.status);
+    const json = await res.json();
+    DATA = json.movies || [];
+    if(json.sample) $("banner").hidden = false;
+    $("titles").innerHTML = DATA.map(m => `<option value="${esc(m.title)}">`).join("");
+    $("msg").textContent = `영화 ${DATA.length}편이 준비되어 있습니다. 제목을 입력하거나 목록에서 선택하세요.`;
+  }catch(e){
+    $("msg").textContent = "데이터를 불러오지 못했습니다. 로컬에서는 file:// 대신 'python -m http.server'로 실행하세요.";
+  }
+}
+
+function find(q){
+  q = q.trim().toLowerCase();
+  if(!q) return null;
+  return DATA.find(m => m.title.toLowerCase() === q) || DATA.find(m => m.title.toLowerCase().includes(q)) || null;
+}
+
+function show(movie, q){
+  const picked = $("picked"), cols = $("cols");
+  if(!movie){
+    picked.hidden = true; cols.innerHTML = "";
+    $("msg").textContent = q ? `'${q}' 영화를 찾지 못했습니다. 입력창 목록에서 제목을 선택해 주세요.` : "영화 제목을 입력하세요.";
+    return;
+  }
+  $("msg").textContent = "";
+  const meta = [movie.year, (movie.genres||[]).join(", "), movie.rating != null ? `평점 ${movie.rating}` : ""].filter(Boolean).join(" · ");
+  picked.hidden = false;
+  picked.innerHTML = `<h2>${esc(movie.title)}</h2><p class="meta">${esc(meta)}</p>${movie.overview ? `<p>${esc(movie.overview)}</p>` : ""}`;
+
+  // which models picked each title, to show agreement between models
+  const who = {};
+  MODELS.forEach(m => (movie.recs[m.key]||[]).forEach(r => (who[r.title] = who[r.title] || []).push(m.name)));
+
+  cols.innerHTML = MODELS.map(m => {
+    const items = (movie.recs[m.key]||[]).map(r => {
+      const others = (who[r.title]||[]).filter(n => n !== m.name);
+      return `<li class="rec">
+        <button type="button" data-title="${esc(r.title)}">${esc(r.title)}</button>
+        <div class="g">${esc((r.genres||[]).join(", "))}</div>
+        <div class="bar"><div class="track"><i style="width:${Math.max(0,Math.min(1,r.score))*100}%"></i></div><span>${Number(r.score).toFixed(3)}</span></div>
+        ${others.length ? `<div class="also">${esc(others.join(", "))}에서도 추천</div>` : ""}
+      </li>`;
+    }).join("");
+    return `<div class="col ${m.cls}"><h3>${m.name}</h3><p class="note">${m.note}</p><ol>${items}</ol></div>`;
+  }).join("");
+}
+
+$("form").addEventListener("submit", e => { e.preventDefault(); const q = $("q").value; show(find(q), q); });
+$("cols").addEventListener("click", e => {
+  const b = e.target.closest("button[data-title]"); if(!b) return;
+  const movie = find(b.dataset.title);
+  if(movie){ $("q").value = movie.title; show(movie); window.scrollTo({top:0,behavior:"smooth"}); }
+});
+init();
+</script>
+</body>
+</html>
